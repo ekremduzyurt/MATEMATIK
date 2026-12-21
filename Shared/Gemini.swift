@@ -22,7 +22,7 @@ enum Keychain {
     }
 }
 
-struct GeminiError: Error { var msg: String; var rate = false }
+struct GeminiError: Error { var msg: String; var rate = false; var code = 0 }
 
 enum Gemini {
     static let base = "https://generativelanguage.googleapis.com/v1beta"
@@ -34,26 +34,8 @@ enum Gemini {
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw GeminiError(msg: "Anahtar geçersiz veya erişim yok") }
         let j = try JSONSerialization.jsonObject(with: d) as? [String: Any]
         let arr = j?["models"] as? [[String: Any]] ?? []
-        var names: [String] = []
-        for m in arr {
-            guard let n = m["name"] as? String,
-                  let meth = m["supportedGenerationMethods"] as? [String],
-                  meth.contains("generateContent") else { continue }
-            let l = n.lowercased()
-            guard l.contains("gemini"), l.contains("flash") else { continue }
-            if ["image", "tts", "live", "audio", "embed", "vision", "robotics", "computer"].contains(where: { l.contains($0) }) { continue }
-            names.append(l.replacingOccurrences(of: "models/", with: ""))
-        }
-        func score(_ n: String) -> Double {
-            var s = 0.0
-            if let r = n.range(of: #"gemini-(\d+(\.\d+)?)"#, options: .regularExpression) {
-                s += Double(n[r].dropFirst(7)) ?? 0
-            }
-            if n.contains("preview") || n.contains("exp") { s -= 0.5 }
-            if n.contains("lite") { s -= 0.3 }
-            return s
-        }
-        return names.sorted { score($0) > score($1) }
+        let have = Set(arr.compactMap { ($0["name"] as? String)?.replacingOccurrences(of: "models/", with: "") })
+        return ["gemini-3.8-flash", "gemini-3.7-flash"].filter { have.contains($0) }
     }
 
     static func generate(model: String, key: String, prompt: String) async throws -> String {
@@ -70,7 +52,7 @@ enum Gemini {
         let (d, resp) = try await URLSession.shared.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 429 { throw GeminiError(msg: "Limit doldu", rate: true) }
-        guard code == 200 else { throw GeminiError(msg: "Hata \(code)") }
+        guard code == 200 else { throw GeminiError(msg: "Hata \(code)", code: code) }
         let j = try JSONSerialization.jsonObject(with: d) as? [String: Any]
         let cand = (j?["candidates"] as? [[String: Any]])?.first
         let parts = (cand?["content"] as? [String: Any])?["parts"] as? [[String: Any]]

@@ -7,9 +7,7 @@ struct Run: Identifiable { let id = UUID(); let pool: [Question] }
 struct RootView: View {
     @StateObject private var store = Store()
     @StateObject private var imp = Importer()
-    @AppStorage("theme") private var theme = 0
     @State private var splash = true
-    @AppStorage("style") private var style = 0
     @Environment(\.scenePhase) private var phase
     var body: some View {
         ZStack {
@@ -18,10 +16,10 @@ struct RootView: View {
         }
         .environmentObject(store)
         .environmentObject(imp)
-        .preferredColorScheme(style == 2 ? .dark : (style == 1 || theme == 1 ? .light : (theme == 2 ? .dark : nil)))
+        .preferredColorScheme(.light)
         .tint(AppConfig.accent)
-        .onAppear { imp.attach(store); imp.resume() }
-        .onChange(of: phase) { p in if p == .active { imp.resume() } else if p == .background { store.save() } }
+        .onAppear { imp.attach(store); imp.resume(); UIApplication.shared.isIdleTimerDisabled = true }
+        .onChange(of: phase) { p in if p == .active { imp.resume(); UIApplication.shared.isIdleTimerDisabled = true } else if p == .background { store.save() } }
     }
 }
 
@@ -31,7 +29,7 @@ struct Splash: View {
     @State private var show = false
     var body: some View {
         ZStack {
-            Color.white.ignoresSafeArea()
+            Paper.bg.ignoresSafeArea()
             VStack(spacing: 22) {
                 RoundedRectangle(cornerRadius: 40).fill(AppConfig.accent).frame(width: 140, height: 140)
                     .overlay(Image(systemName: AppConfig.symbol).font(.system(size: 62, weight: .bold)).foregroundColor(.white))
@@ -64,6 +62,7 @@ struct ScanBar: View {
             ProgressView(value: imp.progress).tint(AppConfig.accent)
             Text(imp.progress >= 1 ? "%100 · Kaynak tarandı ✓" : "%\(Int(imp.progress * 100)) taranıyor · \(imp.found) soru").font(.subheadline.bold())
             Text(imp.status).font(.caption).foregroundColor(.secondary)
+            if !imp.queue.isEmpty { Text("Sırada \(imp.queue.count) dosya").font(.caption) }
         }
     }
 }
@@ -89,14 +88,13 @@ struct Row: View {
         }
         .padding(14)
         .foregroundColor(primary ? .white : .primary)
-        .background(RoundedRectangle(cornerRadius: 28).fill(primary ? AppConfig.accent : Style.of(UserDefaults.standard.integer(forKey: "style")).card))
+        .background(RoundedRectangle(cornerRadius: 28).fill(primary ? AppConfig.accent : Paper.card))
     }
 }
 
 struct Home: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var imp: Importer
-    @AppStorage("style") private var style = 0
     @AppStorage("dailyGoal") private var goal = 30
     @AppStorage("examTS") private var examTS = 0.0
     private var days: Int {
@@ -108,7 +106,7 @@ struct Home: View {
             Text(v).font(.title3.bold())
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 22).fill(Style.of(UserDefaults.standard.integer(forKey: "style")).card))
+        .background(RoundedRectangle(cornerRadius: 22).fill(Paper.card))
     }
     var body: some View {
         NavigationStack {
@@ -123,7 +121,6 @@ struct Home: View {
                                 .background(Capsule().fill(AppConfig.accent.opacity(0.12))).foregroundColor(AppConfig.dark)
                         }
                     }
-                    StylePicker()
                     if imp.job != nil || imp.progress > 0 { ScanBar() }
                     HStack(spacing: 12) {
                         card("Bugünkü hedef", "\(store.today()) / \(goal)")
@@ -139,7 +136,7 @@ struct Home: View {
                 }
                 .padding(20).buttonStyle(.plain)
             }
-            .background(Style.of(style).bg.ignoresSafeArea())
+            .background(Paper.bg.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
         }
     }
@@ -335,7 +332,6 @@ struct SettingsView: View {
     @AppStorage("fontSize") private var fontSize = 17.0
     @AppStorage("dailyGoal") private var goal = 30
     @AppStorage("examTS") private var examTS = 0.0
-    @AppStorage("theme") private var theme = 0
     @AppStorage("remindOn") private var remindOn = false
     @AppStorage("remindH") private var rh = 20
     @AppStorage("remindM") private var rm = 0
@@ -400,7 +396,6 @@ struct SettingsView: View {
                 }
                 if !model.isEmpty { Text("Otomatik seçilen model: \(model)").font(.caption).foregroundColor(.secondary) }
                 Button { picking = true } label: { Label("Dosya ekle (PDF / Word)", systemImage: "doc.badge.plus") }
-                    .disabled(imp.running)
                 if imp.job != nil || imp.running || imp.progress > 0 {
                     ScanBar()
                     HStack {
@@ -429,8 +424,6 @@ struct SettingsView: View {
                     set: { examTS = $0.timeIntervalSince1970 }), displayedComponents: .date)
             }
             Section("Görünüm") {
-                StylePicker()
-                Picker("Tema", selection: $theme) { Text("Sistem").tag(0); Text("Açık").tag(1); Text("Karanlık").tag(2) }
             }
             Section("Bildirim") {
                 Toggle("Günlük hatırlatma", isOn: $remindOn).onChange(of: remindOn) { _ in remind() }

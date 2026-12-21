@@ -40,7 +40,7 @@ struct OptionRow: View {
             if state == .right { Text("✓").bold().foregroundColor(tint) }
             if state == .wrong { Text("✗").bold().foregroundColor(tint) }
         }
-        .font(.system(size: size, design: Style.of(UserDefaults.standard.integer(forKey: "style")).design))
+        .font(.system(size: size, design: Paper.design))
         .padding(.vertical, 12).padding(.horizontal, 8)
         .background(state == .right ? Color.green.opacity(0.12) : (state == .wrong ? Color.red.opacity(0.10) : Color.clear))
         .background(ripple ? AppConfig.accent.opacity(0.18) : Color.clear)
@@ -70,7 +70,6 @@ struct SolveView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("targetSecs") private var target = 60
     @AppStorage("haptic") private var haptic = true
-    @AppStorage("style") private var style = 0
     @AppStorage("leftW") private var leftW = 460.0
     @AppStorage("fontSize") private var fontSize = 17.0
 
@@ -97,9 +96,16 @@ struct SolveView: View {
     @State private var noteFor: String? = nil
     @State private var finished = false
     @State private var counter = 0
+    @State private var read = false
+    @AppStorage("readMode") private var readMode = 1
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     private let letters = ["A", "B", "C", "D", "E"]
     private var split: Bool { AppConfig.split && AppConfig.isPad }
+
+    private var passage: String? { AppConfig.id == "paragraf" ? unit.first?.passage : nil }
+    private var flashOK: Bool { unit.first.map { Reading.allowsFlash($0) } ?? false }
+    private var mode: Int { passage == nil || (readMode == 3 && !flashOK) ? 1 : readMode }
+    private var gated: Bool { mode != 1 && !read && chosen.isEmpty && skipped.isEmpty }
 
     var body: some View {
         GeometryReader { geo in
@@ -114,12 +120,14 @@ struct SolveView: View {
                 pane
             }
         }
-        .background(Style.of(style).bg.ignoresSafeArea())
+        .background(Paper.bg.ignoresSafeArea())
         .onAppear {
             tried = Set(store.db.attempts.map { $0.qid })
             store.touchSession()
             loadNext()
         }
+        .modifier(FocusSound())
+        .onChange(of: readMode) { _ in read = false }
         .onReceive(ticker) { _ in
             if phase == .solving && !paused && !finished { qSecs += 1; store.tick() }
         }
@@ -155,13 +163,21 @@ struct SolveView: View {
         VStack(spacing: 0) {
             header
             VStack(spacing: 0) {
+                ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        if let f = unit.first, f.group != nil, let p = f.passage { groupBox(p, f) }
+                        if passage != nil, let f = unit.first { ModePicker(flash: flashOK, suggested: Reading.suggestion(f)) }
+                        if let p = passage, mode != 1 {
+                            Reader(text: p, mode: mode, size: CGFloat(fontSize),
+                                   active: phase == .solving && !paused && !finished, done: $read,
+                                   onWord: { i in if i % 10 == 0 { withAnimation { proxy.scrollTo("w\(i)", anchor: .center) } } })
+                                .id("\(counter)-\(mode)")
+                        } else if let f = unit.first, f.group != nil, let p = f.passage { groupBox(p, f) }
                         ForEach(unit) { card($0) }
                         Spacer(minLength: 70)
                     }
                     .padding(.horizontal, 20).padding(.top, 8)
+                }
                 }
                 bar
             }
@@ -178,7 +194,7 @@ struct SolveView: View {
     }
 
     private func handle(total: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 14).fill(Color(.systemBackground))
+        RoundedRectangle(cornerRadius: 14).fill(Paper.bg)
             .frame(width: 28, height: 80)
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.gray.opacity(0.4)))
             .overlay(HStack(spacing: 4) { Capsule().fill(Color.gray).frame(width: 3, height: 30); Capsule().fill(Color.gray).frame(width: 3, height: 30) })
@@ -201,6 +217,7 @@ struct SolveView: View {
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             Spacer()
+            MusicMenu()
             if !split { Button { drawing = true } label: { Image(systemName: "pencil.tip.crop.circle").font(.title2) } }
             if AppConfig.isPad { pill("Oturum \(fmt(Int(store.db.sessionSecs[store.db.session] ?? 0)))", .gray) }
             pill("Soru \(fmt(qSecs))", qSecs > target ? .red : .gray)
@@ -219,7 +236,7 @@ struct SolveView: View {
     private func groupBox(_ p: String, _ q: Question) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             SourceBadge(text: q.source)
-            Text(p).font(.system(size: CGFloat(fontSize), design: Style.of(style).design))
+            Text(p).font(.system(size: CGFloat(fontSize), design: Paper.design))
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 22).fill(Color(red: 0.055, green: 0.486, blue: 0.525).opacity(0.10)))
@@ -242,16 +259,18 @@ struct SolveView: View {
                 Button { noteFor = q.id } label: { Image(systemName: "square.and.pencil") }
             }
             .foregroundColor(.secondary).buttonStyle(.borderless)
-            if q.group == nil, let p = q.passage {
-                (Text(num).bold() + Text(p)).font(.system(size: CGFloat(fontSize), design: Style.of(style).design))
-                Text(q.stem).bold().font(.system(size: CGFloat(fontSize), design: Style.of(style).design)).padding(.top, 4)
+            if mode != 1 {
+                if !gated { (Text(num).bold() + Text(q.stem).bold()).font(.system(size: CGFloat(fontSize), design: Paper.design)) }
+            } else if q.group == nil, let p = q.passage {
+                (Text(num).bold() + Text(p)).font(.system(size: CGFloat(fontSize), design: Paper.design))
+                Text(q.stem).bold().font(.system(size: CGFloat(fontSize), design: Paper.design)).padding(.top, 4)
             } else if q.group != nil {
-                (Text(num).bold() + Text(q.stem).bold()).font(.system(size: CGFloat(fontSize), design: Style.of(style).design))
+                (Text(num).bold() + Text(q.stem).bold()).font(.system(size: CGFloat(fontSize), design: Paper.design))
             } else {
-                (Text(num).bold() + Text(q.stem)).font(.system(size: CGFloat(fontSize), design: Style.of(style).design))
+                (Text(num).bold() + Text(q.stem)).font(.system(size: CGFloat(fontSize), design: Paper.design))
             }
             VStack(spacing: 0) {
-                ForEach(q.options.indices, id: \.self) { i in
+                ForEach(gated ? [] : Array(q.options.indices), id: \.self) { i in
                     Button { pick(q, i) } label: {
                     OptionRow(letter: letters[i], text: q.options[i], state: state(q, i),
                               ripple: pending == "\(q.id)#\(i)", size: CGFloat(fontSize))
@@ -302,9 +321,12 @@ struct SolveView: View {
     @ViewBuilder private var countOverlay: some View {
         if case .count(let n) = phase, !finished {
             ZStack {
-                Style.of(style).bg
+                Paper.bg
                 VStack(spacing: 24) {
                     Text("\(n)").font(.system(size: 120, weight: .heavy, design: .rounded)).foregroundColor(AppConfig.accent)
+                    if passage != nil, let f = unit.first {
+                        ModePicker(flash: flashOK, suggested: Reading.suggestion(f)).padding(.horizontal, 24)
+                    }
                     Button { paused.toggle() } label: {
                         Label(paused ? "Devam" : "Durdur", systemImage: paused ? "play.fill" : "pause.fill")
                             .padding(.horizontal, 22).padding(.vertical, 12).background(Capsule().fill(Color.gray.opacity(0.15)))
@@ -313,7 +335,7 @@ struct SolveView: View {
             }
         } else if paused && !finished {
             ZStack {
-                Color(.systemBackground)
+                Paper.bg
                 Button { paused = false } label: {
                     Label("Devam et", systemImage: "play.fill").font(.title2.bold())
                         .padding(.horizontal, 28).padding(.vertical, 16).background(Capsule().fill(AppConfig.accent)).foregroundColor(.white)
@@ -329,7 +351,7 @@ struct SolveView: View {
                 if !log.isEmpty { (Text("Doğru ") + Text("\(good)").foregroundColor(.green) + Text(" · Yanlış ") + Text("\(bad)").foregroundColor(.red)).font(.title3) }
                 Button("Kapat") { store.save(); dismiss() }.buttonStyle(.borderedProminent)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(.systemBackground))
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(Paper.bg)
         }
     }
 
@@ -412,7 +434,7 @@ struct SolveView: View {
         if nxt == nil && !deferred.isEmpty { nxt = deferred.removeFirst() }
         guard let u = nxt else { finished = true; return }
         u.forEach { seen.insert($0.id) }
-        unit = u; chosen = [:]; skipped = []; pending = nil; mark = 0; qSecs = 0
+        unit = u.map { Reading.split($0) }; read = false; chosen = [:]; skipped = []; pending = nil; mark = 0; qSecs = 0
         counter += 1
     }
 }

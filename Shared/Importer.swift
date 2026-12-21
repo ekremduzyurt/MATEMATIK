@@ -45,7 +45,10 @@ final class Importer: ObservableObject {
     @Published var progress = 0.0
     @Published var found = 0
     @Published var job: ImportJob?
+    @Published var queue: [ImportJob] = []
     private var task: Task<Void, Never>?
+    private let queueURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("\(AppConfig.id)_queue.json")
     private var store: Store?
     private let jobURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("\(AppConfig.id)_importjob.json")
@@ -53,6 +56,7 @@ final class Importer: ObservableObject {
     @MainActor func attach(_ s: Store) {
         guard store == nil else { return }
         store = s
+        if let d = try? Data(contentsOf: queueURL), let x = try? JSONDecoder().decode([ImportJob].self, from: d) { queue = x }
         if let d = try? Data(contentsOf: jobURL), let j = try? JSONDecoder().decode(ImportJob.self, from: d) {
             job = j
             status = "Yarım kalan tarama var"
@@ -121,7 +125,9 @@ final class Importer: ObservableObject {
             if opts >= 2 { q.append(p) } else if keyish >= 8 { k.append(p) }
         }
         let name = Self.cleanName(url.deletingPathExtension().lastPathComponent)
-        job = ImportJob(book: name, chunks: Self.chunk(q), keyChunks: Self.chunk(k))
+        let new = ImportJob(book: name, chunks: Self.chunk(q), keyChunks: Self.chunk(k))
+        if job != nil { queue.append(new); save(); status = "\(name) sıraya alındı (\(queue.count) dosya bekliyor)"; return }
+        job = new
         save()
         status = "\(name): \(job!.chunks.count) soru parçası, \(job!.keyChunks.count) anahtar parçası" + (empty > 0 ? " · \(empty) boş (taranmış) sayfa atlandı" : "")
     }
@@ -136,26 +142,24 @@ final class Importer: ObservableObject {
     @MainActor func start() {
         guard task == nil, job != nil else { return }
         UserDefaults.standard.set(false, forKey: pausedKey)
-        UIApplication.shared.isIdleTimerDisabled = true
+        AudioHub.shared.keepAlive(true)
         running = true
         task = Task { @MainActor in
-            var bg = UIBackgroundTaskIdentifier.invalid
-            bg = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(bg); bg = .invalid }
             await self.run()
-            UIApplication.shared.isIdleTimerDisabled = false
-            UIApplication.shared.endBackgroundTask(bg)
+            AudioHub.shared.keepAlive(false)
             self.running = false
             self.task = nil
         }
     }
     @MainActor func pause() { task?.cancel(); status = "Duraklatıldı"; UserDefaults.standard.set(true, forKey: pausedKey) }
     @MainActor func discard() {
-        task?.cancel(); job = nil; progress = 0; status = "Hazır"
+        task?.cancel(); job = nil; queue = []; save(); progress = 0; status = "Hazır"
         try? FileManager.default.removeItem(at: jobURL)
     }
 
     private func save() {
         if let j = job, let d = try? JSONEncoder().encode(j) { try? d.write(to: jobURL, options: .atomic) }
+        if let d = try? JSONEncoder().encode(queue) { try? d.write(to: queueURL, options: .atomic) }
         store?.save()
     }
     @MainActor private func update() {
@@ -168,38 +172,50 @@ final class Importer: ObservableObject {
     @MainActor private func run() async {
         let key = Keychain.get()
         guard !key.isEmpty else { status = "Önce Gemini anahtarını kaydet"; return }
-        var models: [String]
-        do { models = try await Gemini.models(key: key) } catch { status = "Modeller alınamadı: anahtarı ve interneti kontrol et"; return }
-        guard !models.isEmpty else { status = "Uygun Gemini modeli bulunamadı"; return }
-        var mi = 0, fails = 0, waits = 0
+        var models: [String] = []
+        var mi = 0, fails = 0, rounds = 0
         while !Task.isCancelled {
-            guard let j = job, j.next < j.chunks.count || j.nextKey < j.keyChunks.count else { break }
+            guard let j = job else { return }
+            if j.next >= j.chunks.count && j.nextKey >= j.keyChunks.count { finish(); continue }
+            if models.isEmpty {
+                do {
+                    models = try await Gemini.models(key: key); mi = 0
+                    if models.isEmpty { status = "Bu anahtarda Gemini 3.8 / 3.7 Flash yok"; return }
+                } catch { await wait(60, "Modeller alınamadı (internet veya anahtar)") }
+                continue
+            }
             let isKey = j.next >= j.chunks.count
             let text = isKey ? j.keyChunks[j.nextKey] : j.chunks[j.next]
-            status = "Taranıyor (\(models[mi])) · \(isKey ? "cevap anahtarı" : "sorular")"
+            status = "Taranıyor (\(models[mi])) · \(j.book) · \(isKey ? "cevap anahtarı" : "sorular")"
             do {
                 let out = try await Gemini.generate(model: models[mi], key: key, prompt: isKey ? Self.keyPrompt(text) : Self.qPrompt(text))
-                if isKey { absorbKeys(out); job?.nextKey += 1 } else { addQuestions(out, book: j.book); job?.next += 1 }
-                fails = 0; waits = 0
+                if Task.isCancelled { break }
+                if (try? JSONDecoder().decode([RawQ].self, from: Self.json(out))) == nil && fails < 2 {
+                    fails += 1; continue
+                }
+                if isKey { absorbKeys(out); job?.nextKey += 1 } else { addQuestions(out, book: j.book); applyKeys(); job?.next += 1 }
+                fails = 0; rounds = 0
                 save(); update()
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
-            } catch let e as GeminiError where e.rate {
+            } catch let e as GeminiError where e.rate || e.code == 404 {
+                if e.code == 404 { models.remove(at: mi); mi = 0; continue }
                 if mi + 1 < models.count { mi += 1; continue }
-                mi = 0; waits += 1
-                if waits > 3 { status = "Limit doldu (günlük olabilir). Daha sonra Devam et'e bas"; return }
-                for s in stride(from: 65, to: 0, by: -1) {
-                    if Task.isCancelled { return }
-                    status = "Limit doldu · \(s) sn bekleniyor"
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                }
+                mi = 0; rounds += 1
+                await wait(rounds <= 3 ? 65 : 900, "Limit doldu")
             } catch {
                 fails += 1
-                if fails >= 3 { status = "Hata oluştu. Devam et'e basıp tekrar dene"; return }
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                await wait(min(30 * fails, 600), "Bağlantı hatası")
             }
         }
-        if let j = job, j.next >= j.chunks.count, j.nextKey >= j.keyChunks.count { finish() }
-        else if Task.isCancelled && job != nil { status = "Duraklatıldı" }
+        if job != nil { status = "Duraklatıldı" }
+    }
+
+    @MainActor private func wait(_ secs: Int, _ why: String) async {
+        for s in stride(from: secs, to: 0, by: -1) {
+            if Task.isCancelled { return }
+            status = "\(why) · \(s / 60) dk \(s % 60) sn sonra tekrar"
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
     }
 
     @MainActor private func finish() {
@@ -212,7 +228,8 @@ final class Importer: ObservableObject {
         status = "Bitti: \(all.count) soru · \(pend) cevapsız · \(unk) belirsiz konu (Kaynaklar'dan düzelt)"
         job = nil; progress = 1
         try? FileManager.default.removeItem(at: jobURL)
-        store?.save()
+        if !queue.isEmpty { job = queue.removeFirst(); progress = 0 }
+        save()
     }
 
     // MARK: Ayrıştırma
