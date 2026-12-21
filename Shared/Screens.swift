@@ -9,6 +9,8 @@ struct RootView: View {
     @StateObject private var imp = Importer()
     @AppStorage("theme") private var theme = 0
     @State private var splash = true
+    @AppStorage("style") private var style = 0
+    @Environment(\.scenePhase) private var phase
     var body: some View {
         ZStack {
             Home()
@@ -16,15 +18,17 @@ struct RootView: View {
         }
         .environmentObject(store)
         .environmentObject(imp)
-        .preferredColorScheme(theme == 1 ? .light : (theme == 2 ? .dark : nil))
+        .preferredColorScheme(style == 2 ? .dark : (style == 1 || theme == 1 ? .light : (theme == 2 ? .dark : nil)))
         .tint(AppConfig.accent)
-        .onAppear { imp.attach(store) }
+        .onAppear { imp.attach(store); imp.resume() }
+        .onChange(of: phase) { p in if p == .active { imp.resume() } else if p == .background { store.save() } }
     }
 }
 
 struct Splash: View {
     var done: () -> Void
     @State private var p = 0.0
+    @State private var show = false
     var body: some View {
         ZStack {
             Color.white.ignoresSafeArea()
@@ -32,16 +36,34 @@ struct Splash: View {
                 RoundedRectangle(cornerRadius: 40).fill(AppConfig.accent).frame(width: 140, height: 140)
                     .overlay(Image(systemName: AppConfig.symbol).font(.system(size: 62, weight: .bold)).foregroundColor(.white))
                     .shadow(color: AppConfig.accent.opacity(0.3), radius: 16, y: 10)
-                Text(AppConfig.name).font(.system(size: 38, weight: .heavy, design: .rounded)).tracking(5)
-                    .foregroundColor(AppConfig.dark)
-                (Text("Product by ") + Text("EKREM DÜZYURT").bold().foregroundColor(AppConfig.dark))
-                    .font(.footnote).foregroundColor(.gray)
+                    .scaleEffect(show ? 1 : 0.2)
+                    .rotationEffect(.degrees(show ? 0 : -180))
+                Group {
+                    Text(AppConfig.name).font(.system(size: 38, weight: .heavy, design: .rounded)).tracking(5)
+                        .foregroundColor(AppConfig.dark)
+                    (Text("Product by ") + Text("EKREM DÜZYURT").bold().foregroundColor(AppConfig.dark))
+                        .font(.footnote).foregroundColor(.gray)
+                }
+                .opacity(show ? 1 : 0).offset(y: show ? 0 : 30)
                 ProgressView(value: p).tint(AppConfig.accent).frame(width: 200).padding(.top, 20)
             }
         }
         .onAppear {
+            withAnimation(.spring(response: 0.8, dampingFraction: 0.6)) { show = true }
             withAnimation(.linear(duration: 1.8)) { p = 1 }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { done() }
+        }
+    }
+}
+
+/// Kaynak tarama yükleme barı
+struct ScanBar: View {
+    @EnvironmentObject var imp: Importer
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ProgressView(value: imp.progress).tint(AppConfig.accent)
+            Text(imp.progress >= 1 ? "%100 · Kaynak tarandı ✓" : "%\(Int(imp.progress * 100)) taranıyor · \(imp.found) soru").font(.subheadline.bold())
+            Text(imp.status).font(.caption).foregroundColor(.secondary)
         }
     }
 }
@@ -67,12 +89,14 @@ struct Row: View {
         }
         .padding(14)
         .foregroundColor(primary ? .white : .primary)
-        .background(RoundedRectangle(cornerRadius: 28).fill(primary ? AppConfig.accent : Color(.secondarySystemBackground)))
+        .background(RoundedRectangle(cornerRadius: 28).fill(primary ? AppConfig.accent : Style.of(UserDefaults.standard.integer(forKey: "style")).card))
     }
 }
 
 struct Home: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var imp: Importer
+    @AppStorage("style") private var style = 0
     @AppStorage("dailyGoal") private var goal = 30
     @AppStorage("examTS") private var examTS = 0.0
     private var days: Int {
@@ -84,7 +108,7 @@ struct Home: View {
             Text(v).font(.title3.bold())
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 22).fill(Color(.secondarySystemBackground)))
+        .background(RoundedRectangle(cornerRadius: 22).fill(Style.of(UserDefaults.standard.integer(forKey: "style")).card))
     }
     var body: some View {
         NavigationStack {
@@ -99,6 +123,8 @@ struct Home: View {
                                 .background(Capsule().fill(AppConfig.accent.opacity(0.12))).foregroundColor(AppConfig.dark)
                         }
                     }
+                    StylePicker()
+                    if imp.job != nil || imp.progress > 0 { ScanBar() }
                     HStack(spacing: 12) {
                         card("Bugünkü hedef", "\(store.today()) / \(goal)")
                         card("Seri", "\(store.streak) gün")
@@ -113,6 +139,7 @@ struct Home: View {
                 }
                 .padding(20).buttonStyle(.plain)
             }
+            .background(Style.of(style).bg.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
         }
     }
@@ -129,7 +156,10 @@ struct PickView: View {
                 Button { run = Run(pool: store.usable) } label: { Label("Karışık Çöz", systemImage: "shuffle").bold() }
                     .disabled(store.usable.isEmpty)
                 Button { run = Run(pool: store.usable.filter { $0.fav }) } label: { Label("Favorilerden Çöz", systemImage: "star") }
+                    .disabled(!store.usable.contains { $0.fav })
                 Button { run = Run(pool: store.usable.filter { $0.hard }) } label: { Label("Zor İşaretliler", systemImage: "flag") }
+                    .disabled(!store.usable.contains { $0.hard })
+                if store.usable.isEmpty { Text("Henüz soru yok. Ayarlar > Dosya ekle.").font(.caption).foregroundColor(.secondary) }
             }
             Section("Konular (birden fazla seçilebilir)") {
                 ForEach(AppConfig.topics, id: \.self) { t in
@@ -370,9 +400,9 @@ struct SettingsView: View {
                 }
                 if !model.isEmpty { Text("Otomatik seçilen model: \(model)").font(.caption).foregroundColor(.secondary) }
                 Button { picking = true } label: { Label("Dosya ekle (PDF / Word)", systemImage: "doc.badge.plus") }
+                    .disabled(imp.running)
                 if imp.job != nil || imp.running || imp.progress > 0 {
-                    ProgressView(value: imp.progress).tint(AppConfig.accent)
-                    Text("\(imp.status) · \(imp.found) soru bulundu").font(.caption)
+                    ScanBar()
                     HStack {
                         if imp.running { Button("Duraklat") { imp.pause() }.buttonStyle(.borderless) }
                         else if imp.job != nil { Button("Devam et") { imp.start() }.buttonStyle(.borderless).bold() }
@@ -399,6 +429,7 @@ struct SettingsView: View {
                     set: { examTS = $0.timeIntervalSince1970 }), displayedComponents: .date)
             }
             Section("Görünüm") {
+                StylePicker()
                 Picker("Tema", selection: $theme) { Text("Sistem").tag(0); Text("Açık").tag(1); Text("Karanlık").tag(2) }
             }
             Section("Bildirim") {

@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import PDFKit
 import ZIPFoundation
 
@@ -54,7 +55,7 @@ final class Importer: ObservableObject {
         store = s
         if let d = try? Data(contentsOf: jobURL), let j = try? JSONDecoder().decode(ImportJob.self, from: d) {
             job = j
-            status = "Yarım kalan tarama var: Devam et'e bas"
+            status = "Yarım kalan tarama var"
             update()
         }
     }
@@ -125,16 +126,29 @@ final class Importer: ObservableObject {
         status = "\(name): \(job!.chunks.count) soru parçası, \(job!.keyChunks.count) anahtar parçası" + (empty > 0 ? " · \(empty) boş (taranmış) sayfa atlandı" : "")
     }
 
+    private var pausedKey: String { "\(AppConfig.id)_scanPaused" }
+
+    /// Uygulamaya dönüldüğünde, kullanıcı duraklatmadıysa kaldığı yerden sürer.
+    @MainActor func resume() {
+        if !UserDefaults.standard.bool(forKey: pausedKey) { start() }
+    }
+
     @MainActor func start() {
         guard task == nil, job != nil else { return }
+        UserDefaults.standard.set(false, forKey: pausedKey)
+        UIApplication.shared.isIdleTimerDisabled = true
         running = true
         task = Task { @MainActor in
+            var bg = UIBackgroundTaskIdentifier.invalid
+            bg = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(bg); bg = .invalid }
             await self.run()
+            UIApplication.shared.isIdleTimerDisabled = false
+            UIApplication.shared.endBackgroundTask(bg)
             self.running = false
             self.task = nil
         }
     }
-    @MainActor func pause() { task?.cancel(); status = "Duraklatıldı" }
+    @MainActor func pause() { task?.cancel(); status = "Duraklatıldı"; UserDefaults.standard.set(true, forKey: pausedKey) }
     @MainActor func discard() {
         task?.cancel(); job = nil; progress = 0; status = "Hazır"
         try? FileManager.default.removeItem(at: jobURL)
@@ -185,7 +199,7 @@ final class Importer: ObservableObject {
             }
         }
         if let j = job, j.next >= j.chunks.count, j.nextKey >= j.keyChunks.count { finish() }
-        else if Task.isCancelled { status = "Duraklatıldı" }
+        else if Task.isCancelled && job != nil { status = "Duraklatıldı" }
     }
 
     @MainActor private func finish() {
