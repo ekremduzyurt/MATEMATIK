@@ -197,9 +197,22 @@ struct StatsView: View {
     @EnvironmentObject var store: Store
     private struct T: Identifiable { let id: String; let n: Int; let wrong: Int; let avg: Double }
     private var topics: [T] {
-        Dictionary(grouping: store.db.attempts, by: { $0.topic }).map { k, v in
-            T(id: k, n: v.count, wrong: v.filter { !$0.correct }.count, avg: v.map { $0.secs }.reduce(0, +) / Double(v.count))
-        }.sorted { Double($0.wrong) / Double($0.n) > Double($1.wrong) / Double($1.n) }
+        let grouped: [String: [Attempt]] = Dictionary(grouping: store.db.attempts) { attempt in
+            attempt.topic
+        }
+        let summaries: [T] = grouped.map { topic, attempts in
+            let count = attempts.count
+            let wrongCount = attempts.reduce(into: 0) { total, attempt in
+                if !attempt.correct { total += 1 }
+            }
+            let totalSeconds = attempts.reduce(0.0) { total, attempt in
+                total + attempt.secs
+            }
+            return T(id: topic, n: count, wrong: wrongCount, avg: count == 0 ? 0 : totalSeconds / Double(count))
+        }
+        return summaries.sorted { left, right in
+            Double(left.wrong) / Double(max(1, left.n)) > Double(right.wrong) / Double(max(1, right.n))
+        }
     }
     var body: some View {
         let a = store.db.attempts
