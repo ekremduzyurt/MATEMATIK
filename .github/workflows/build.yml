@@ -1,11 +1,14 @@
 name: IPA derle
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 on:
   workflow_dispatch:
   push:
     branches: [main, master]
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15-intel`n-intel
     steps:
       - uses: actions/checkout@v4
       - name: XcodeGen kur
